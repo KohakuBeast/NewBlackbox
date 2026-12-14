@@ -7,7 +7,38 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '21', cache: gradle }
-      # SDK sudah bawaan runner, cukup terima lisensi. Gradle download NDK/platform sendiri.
+        
+      - name: Patch device id
+        run: |
+          D=Bcore/src/main/java/top/niunaijun/blackbox/fake/service
+          cat > $D/VDevice.java <<'JAVA'
+          package top.niunaijun.blackbox.fake.service;
+
+          import java.io.BufferedReader;
+          import java.io.File;
+          import java.io.FileReader;
+
+          import top.niunaijun.blackbox.BlackBoxCore;
+          import top.niunaijun.blackbox.app.BActivityThread;
+
+          public class VDevice {
+              public static String get(String fallback) {
+                  try {
+                      File f = new File(BlackBoxCore.getContext().getFilesDir(), "vdev/" + BActivityThread.getUserId());
+                      if (f.exists()) {
+                          BufferedReader r = new BufferedReader(new FileReader(f));
+                          String s = r.readLine();
+                          r.close();
+                          if (s != null && !s.trim().isEmpty()) return s.trim();
+                      }
+                  } catch (Throwable ignored) {}
+                  return fallback;
+              }
+          }
+          JAVA
+          sed -i 's/return Md5Utils.md5(BlackBoxCore.getHostPkg());/return VDevice.get(Md5Utils.md5(BlackBoxCore.getHostPkg()));/' $D/ITelephonyManagerProxy.java
+          grep -c "VDevice.get" $D/ITelephonyManagerProxy.java
+
       - name: Accept SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
       - run: chmod +x gradlew
