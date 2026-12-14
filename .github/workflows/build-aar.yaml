@@ -1,3 +1,7 @@
+# Cara pakai:
+# 1. Taruh file ini di fork lu: .github/workflows/build-aar.yml
+# 2. Tab Actions -> "Build AAR" -> Run workflow
+# 3. Download artifact "blackbox-aar", isinya masuk ke app/libs/ di CloneSpace
 name: Build AAR
 on: workflow_dispatch
 jobs:
@@ -7,7 +11,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '21', cache: gradle }
-        
+
+      # Patch: device ID virtual per clone, dibaca dari filesDir/vdev/<userId>
       - name: Patch device id
         run: |
           D=Bcore/src/main/java/top/niunaijun/blackbox/fake/service
@@ -39,6 +44,40 @@ jobs:
           sed -i 's/return Md5Utils.md5(BlackBoxCore.getHostPkg());/return VDevice.get(Md5Utils.md5(BlackBoxCore.getHostPkg()));/' $D/ITelephonyManagerProxy.java
           grep -c "VDevice.get" $D/ITelephonyManagerProxy.java
 
+      # Patch: Android 16 menolak getNetworkInfoForUid kalau uid-nya uid virtual (bikin "Network error")
+      - name: Patch connectivity uid
+        run: |
+          python3 - <<'PY'
+          f = "Bcore/src/main/java/top/niunaijun/blackbox/fake/service/IConnectivityManagerProxy.java"
+          s = open(f).read()
+          s = s.replace("import top.niunaijun.blackbox.utils.Slog;",
+                        "import top.niunaijun.blackbox.utils.MethodParameterUtils;\nimport top.niunaijun.blackbox.utils.Slog;", 1)
+          s = s.replace('Slog.d(TAG, "Intercepting getActiveNetworkInfoForUid for internet access");',
+                        'Slog.d(TAG, "Intercepting getActiveNetworkInfoForUid for internet access");\n            MethodParameterUtils.replaceFirstUid(args);', 1)
+          new = """
+              @ProxyMethod("getNetworkInfoForUid")
+              public static class GetNetworkInfoForUid extends MethodHook {
+                  @Override
+                  protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+                      MethodParameterUtils.replaceFirstUid(args);
+                      try {
+                          Object result = method.invoke(who, args);
+                          if (result != null) return result;
+                      } catch (Throwable e) {
+                          Slog.w(TAG, "getNetworkInfoForUid failed: " + e);
+                      }
+                      return createNetworkInfo(ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
+                  }
+              }
+          """
+          s = s.rstrip()
+          assert s.endswith("}")
+          s = s[:-1] + new + "}\n"
+          open(f, "w").write(s)
+          PY
+          grep -c "GetNetworkInfoForUid\|replaceFirstUid" Bcore/src/main/java/top/niunaijun/blackbox/fake/service/IConnectivityManagerProxy.java
+
+      # SDK bawaan runner, cukup terima lisensi
       - name: Accept SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
       - run: chmod +x gradlew
